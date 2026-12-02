@@ -25,6 +25,12 @@ private:
     QList<Game> games;
 
     void addGame();
-    void refreshGamesList();
+    void editGame();
+    void deleteGame();
+
+    Game readGameFromForm(int id) const;
+    qsizetype selectedGameIndex() const;
+    void updateGameSelection();
+    void refreshGamesList(int selectedId = 0);
 };
 #endif // MAINWINDOW_H
