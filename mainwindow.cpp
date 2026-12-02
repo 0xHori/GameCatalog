@@ -5,6 +5,11 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVariant>
+#include <QHash>
+#include <QLineEdit>
+#include <QMap>
+#include <QSet>
+#include <QStringList>
 
 static QString validateGame(const Game &game)
 {
@@ -40,8 +45,14 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::deleteGame);
     connect(ui->gamesList, &QListWidget::itemSelectionChanged,
             this, &MainWindow::updateGameSelection);
+    connect(ui->searchEdit, &QLineEdit::textChanged, this, [this] {
+        const qsizetype index = selectedGameIndex();
+        const int selectedId = index >= 0 ? games.at(index).id : 0;
+        refreshGamesList(selectedId);
+    });
 
     updateGameSelection();
+    refreshStatistics();
 }
 
 MainWindow::~MainWindow()
@@ -74,6 +85,7 @@ void MainWindow::addGame()
 
     games.append(candidate);
     refreshGamesList();
+    refreshStatistics();
 
     ui->titleEdit->clear();
     ui->genreEdit->clear();
@@ -146,6 +158,7 @@ void MainWindow::editGame()
 
     games[index] = candidate;
     refreshGamesList(candidate.id);
+    refreshStatistics();
 }
 
 void MainWindow::deleteGame()
@@ -171,6 +184,7 @@ void MainWindow::deleteGame()
 
     games.removeAt(index);
     refreshGamesList();
+    refreshStatistics();
 
     ui->titleEdit->clear();
     ui->genreEdit->clear();
@@ -185,8 +199,13 @@ void MainWindow::refreshGamesList(int selectedId)
     ui->gamesList->clear();
 
     QListWidgetItem *itemToSelect = nullptr;
+    const QString query = ui->searchEdit->text();
 
     for (const Game &game : games) {
+        if (!query.isEmpty() && !game.title.contains(query, Qt::CaseInsensitive)) {
+            continue;
+        }
+
         const QString status = game.finished
                                    ? QStringLiteral("Пройдена")
                                    : QStringLiteral("Не пройдена");
@@ -211,4 +230,42 @@ void MainWindow::refreshGamesList(int selectedId)
     }
 
     updateGameSelection();
+}
+
+void MainWindow::refreshStatistics()
+{
+    QSet<QString> categories;
+    QHash<QString, int> counts;
+    qint64 ratingSum = 0;
+
+    for (const Game &game : games) {
+        categories.insert(game.genre);
+        ++counts[game.genre];
+        ratingSum += game.rating;
+    }
+
+    QMap<QString, int> orderedCounts;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        orderedCounts.insert(it.key(), it.value());
+    }
+
+    const QString average = games.isEmpty()
+        ? QStringLiteral("Нет данных")
+        : QString::number(static_cast<double>(ratingSum) / games.size(), 'f', 2);
+
+    QStringList report;
+    report.append(QStringLiteral("Всего записей: %1").arg(games.size()));
+    report.append(QStringLiteral("Число категорий: %1").arg(categories.size()));
+    report.append(QStringLiteral("Средняя оценка: %1").arg(average));
+
+    if (!orderedCounts.isEmpty()) {
+        report.append(QString());
+        report.append(QStringLiteral("Записей по категориям:"));
+
+        for (auto it = orderedCounts.cbegin(); it != orderedCounts.cend(); ++it) {
+            report.append(QStringLiteral("%1: %2").arg(it.key()).arg(it.value()));
+        }
+    }
+
+    ui->resultEdit->setPlainText(report.join('\n'));
 }

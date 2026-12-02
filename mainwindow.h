@@ -32,5 +32,6 @@ private:
     qsizetype selectedGameIndex() const;
     void updateGameSelection();
     void refreshGamesList(int selectedId = 0);
+    void refreshStatistics();
 };
 #endif // MAINWINDOW_H
