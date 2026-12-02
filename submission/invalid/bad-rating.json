@@ -1,0 +1,40 @@
+{
+  "items": [
+    {
+      "finished": true,
+      "genre": "Шутер",
+      "id": 1,
+      "rating": 8.5,
+      "title": "Half-Life 2"
+    },
+    {
+      "finished": true,
+      "genre": "Головоломка",
+      "id": 2,
+      "rating": 8,
+      "title": "Portal"
+    },
+    {
+      "finished": false,
+      "genre": "Головоломка",
+      "id": 3,
+      "rating": 10,
+      "title": "Portal 2"
+    },
+    {
+      "finished": false,
+      "genre": "Симулятор",
+      "id": 4,
+      "rating": 7,
+      "title": "Stardew Valley"
+    },
+    {
+      "finished": false,
+      "genre": "Головоломка",
+      "id": 5,
+      "rating": 6,
+      "title": "Portal"
+    }
+  ],
+  "schemaVersion": 1
+}
