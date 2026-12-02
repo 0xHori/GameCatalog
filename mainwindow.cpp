@@ -10,6 +10,15 @@
 #include <QMap>
 #include <QSet>
 #include <QStringList>
+#include <QFile>
+#include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QSaveFile>
+
+#include <cmath>
 
 static QString validateGame(const Game &game)
 {
@@ -32,6 +41,192 @@ static QString validateGame(const Game &game)
     return {};
 }
 
+static constexpr qint64 maxCatalogFileSize = 2'097'152;
+
+static bool readJsonInteger(const QJsonValue &value, int minimum,
+                            int maximum, int &result)
+{
+    if (!value.isDouble()) {
+        return false;
+    }
+
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || std::trunc(number) != number
+        || number < minimum || number > maximum) {
+        return false;
+    }
+
+    result = static_cast<int>(number);
+    return true;
+}
+
+static bool readJsonCatalog(const QString &path, QList<Game> &loaded,
+                            QString &error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (file.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Размер файла превышает 2 097 152 байта.");
+        return false;
+    }
+
+    const QByteArray bytes = file.read(maxCatalogFileSize + 1);
+    if (file.error() != QFileDevice::NoError) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (bytes.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Размер файла превышает 2 097 152 байта.");
+        return false;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError) {
+        error = QStringLiteral("Некорректный JSON: %1")
+                    .arg(parseError.errorString());
+        return false;
+    }
+
+    if (!document.isObject()) {
+        error = QStringLiteral("Корневой элемент JSON должен быть объектом.");
+        return false;
+    }
+
+    const QJsonObject root = document.object();
+    const QJsonValue version = root.value(QStringLiteral("schemaVersion"));
+    const QJsonValue itemsValue = root.value(QStringLiteral("items"));
+
+    if (!version.isDouble() || version.toDouble() != 1.0) {
+        error = QStringLiteral("Ожидалась числовая версия schemaVersion 1.");
+        return false;
+    }
+
+    if (!itemsValue.isArray()) {
+        error = QStringLiteral("Поле items должно быть массивом.");
+        return false;
+    }
+
+    const QJsonArray items = itemsValue.toArray();
+    if (items.size() > 10'000) {
+        error = QStringLiteral("В файле больше 10 000 записей.");
+        return false;
+    }
+
+    QList<Game> temporary;
+    temporary.reserve(items.size());
+    QSet<int> usedIds;
+
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        const QString prefix = QStringLiteral("Запись %1: ").arg(i + 1);
+        const QJsonValue item = items.at(i);
+
+        if (!item.isObject()) {
+            error = prefix + QStringLiteral("ожидался объект.");
+            return false;
+        }
+
+        const QJsonObject object = item.toObject();
+        const QJsonValue title = object.value(QStringLiteral("title"));
+        const QJsonValue genre = object.value(QStringLiteral("genre"));
+        const QJsonValue finished = object.value(QStringLiteral("finished"));
+
+        Game game;
+        if (!readJsonInteger(object.value(QStringLiteral("id")),
+                             1, 1'000'000, game.id)) {
+            error = prefix + QStringLiteral("id должен быть целым от 1 до 1 000 000.");
+            return false;
+        }
+
+        if (!readJsonInteger(object.value(QStringLiteral("rating")),
+                             0, 10, game.rating)) {
+            error = prefix + QStringLiteral("rating должен быть целым от 0 до 10.");
+            return false;
+        }
+
+        if (!title.isString() || !genre.isString() || !finished.isBool()) {
+            error = prefix + QStringLiteral(
+                "title и genre должны быть строками, а finished — логическим значением.");
+            return false;
+        }
+
+        game.title = title.toString().trimmed();
+        game.genre = genre.toString().trimmed();
+        game.finished = finished.toBool();
+
+        const QString validationError = validateGame(game);
+        if (!validationError.isEmpty()) {
+            error = prefix + validationError;
+            return false;
+        }
+
+        if (usedIds.contains(game.id)) {
+            error = prefix + QStringLiteral("повторяется ID %1.").arg(game.id);
+            return false;
+        }
+
+        usedIds.insert(game.id);
+        temporary.append(game);
+    }
+
+    loaded.swap(temporary);
+    return true;
+}
+
+static bool writeJsonCatalog(const QString &path, const QList<Game> &games,
+                             QString &error)
+{
+    QJsonArray items;
+    for (const Game &game : games) {
+        items.append(QJsonObject{
+            {QStringLiteral("id"), game.id},
+            {QStringLiteral("title"), game.title},
+            {QStringLiteral("genre"), game.genre},
+            {QStringLiteral("rating"), game.rating},
+            {QStringLiteral("finished"), game.finished}
+        });
+    }
+
+    const QJsonDocument document(QJsonObject{
+        {QStringLiteral("schemaVersion"), 1},
+        {QStringLiteral("items"), items}
+    });
+
+    QByteArray bytes = document.toJson(QJsonDocument::Indented);
+    if (bytes.size() > maxCatalogFileSize) {
+        bytes = document.toJson(QJsonDocument::Compact);
+    }
+
+    if (bytes.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Каталог превышает допустимый размер JSON-файла.");
+        return false;
+    }
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (file.write(bytes) != bytes.size()) {
+        error = file.errorString();
+        file.cancelWriting();
+        return false;
+    }
+
+    if (!file.commit()) {
+        error = file.errorString();
+        return false;
+    }
+
+    return true;
+}
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
@@ -50,6 +245,11 @@ MainWindow::MainWindow(QWidget *parent)
         const int selectedId = index >= 0 ? games.at(index).id : 0;
         refreshGamesList(selectedId);
     });
+
+    connect(ui->loadJsonButton, &QPushButton::clicked,
+            this, &MainWindow::loadJson);
+    connect(ui->saveJsonButton, &QPushButton::clicked,
+            this, &MainWindow::saveJson);
 
     updateGameSelection();
     refreshStatistics();
@@ -84,6 +284,7 @@ void MainWindow::addGame()
     }
 
     games.append(candidate);
+    catalogModified = true;
     refreshGamesList();
     refreshStatistics();
 
@@ -157,6 +358,7 @@ void MainWindow::editGame()
     }
 
     games[index] = candidate;
+    catalogModified = true;
     refreshGamesList(candidate.id);
     refreshStatistics();
 }
@@ -183,6 +385,7 @@ void MainWindow::deleteGame()
     }
 
     games.removeAt(index);
+    catalogModified = true;
     refreshGamesList();
     refreshStatistics();
 
@@ -268,4 +471,103 @@ void MainWindow::refreshStatistics()
     }
 
     ui->resultEdit->setPlainText(report.join('\n'));
+}
+
+bool MainWindow::saveJson()
+{
+    QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Сохранить каталог в JSON"),
+        QStringLiteral("catalog.json"), QStringLiteral("JSON (*.json)"));
+
+    if (path.isEmpty()) {
+        return false;
+    }
+
+    if (!path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".json");
+    }
+
+    QString error;
+    if (!writeJsonCatalog(path, games, error)) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение JSON"), error);
+        return false;
+    }
+
+    catalogModified = false;
+    return true;
+}
+
+void MainWindow::loadJson()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Открыть каталог из JSON"),
+        QString(), QStringLiteral("JSON (*.json)"));
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QList<Game> loaded;
+    QString error;
+    if (!readJsonCatalog(path, loaded, error)) {
+        QMessageBox::warning(this, QStringLiteral("Открытие JSON"), error);
+        return;
+    }
+
+    if (!maybeSave()) {
+        return;
+    }
+
+    games.swap(loaded);
+    catalogModified = false;
+
+    {
+        const QSignalBlocker blocker(ui->searchEdit);
+        ui->searchEdit->clear();
+    }
+
+    ui->titleEdit->clear();
+    ui->genreEdit->clear();
+    ui->ratingSpin->setValue(0);
+    ui->finishedCheck->setChecked(false);
+    refreshGamesList();
+    refreshStatistics();
+}
+
+bool MainWindow::maybeSave()
+{
+    if (!catalogModified) {
+        return true;
+    }
+
+    QMessageBox dialog(QMessageBox::Warning,
+                       QStringLiteral("Несохранённые изменения"),
+                       QStringLiteral("Сохранить текущий каталог?"),
+                       QMessageBox::NoButton, this);
+
+    auto *saveButton = dialog.addButton(
+        QStringLiteral("Сохранить"), QMessageBox::AcceptRole);
+    auto *discardButton = dialog.addButton(
+        QStringLiteral("Не сохранять"), QMessageBox::DestructiveRole);
+    auto *cancelButton = dialog.addButton(
+        QStringLiteral("Отмена"), QMessageBox::RejectRole);
+
+    dialog.setDefaultButton(cancelButton);
+    dialog.setEscapeButton(cancelButton);
+    dialog.exec();
+
+    if (dialog.clickedButton() == saveButton) {
+        return saveJson();
+    }
+
+    return dialog.clickedButton() == discardButton;
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (maybeSave()) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
 }

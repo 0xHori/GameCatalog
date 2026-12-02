@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QList>
+#include <QCloseEvent>
 
 #include "game.h"
 
@@ -20,9 +21,13 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
 private:
     Ui::MainWindow *ui;
     QList<Game> games;
+    bool catalogModified = false;
 
     void addGame();
     void editGame();
@@ -33,5 +38,8 @@ private:
     void updateGameSelection();
     void refreshGamesList(int selectedId = 0);
     void refreshStatistics();
+    void loadJson();
+    bool saveJson();
+    bool maybeSave();
 };
 #endif // MAINWINDOW_H
