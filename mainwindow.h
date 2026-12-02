@@ -40,6 +40,9 @@ private:
     void refreshStatistics();
     void loadJson();
     bool saveJson();
+    void loadBin();
+    void saveBin();
+    void applyLoadedCatalog(QList<Game> &loaded);
     bool maybeSave();
 };
 #endif // MAINWINDOW_H

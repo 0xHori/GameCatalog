@@ -17,6 +17,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QSaveFile>
+#include <QDataStream>
+#include <QtEndian>
 
 #include <cmath>
 
@@ -227,6 +229,186 @@ static bool writeJsonCatalog(const QString &path, const QList<Game> &games,
     return true;
 }
 
+static constexpr quint32 binSignature = 0x51474331;
+static constexpr quint16 binVersion = 1;
+
+static void configureBinStream(QDataStream &stream)
+{
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream.setByteOrder(QDataStream::BigEndian);
+}
+
+static bool readBinString(QDataStream &stream, QString &result)
+{
+    QIODevice *device = stream.device();
+    const QByteArray header = device->peek(sizeof(quint32));
+    if (header.size() != sizeof(quint32)) {
+        return false;
+    }
+
+    const quint32 byteCount = qFromBigEndian<quint32>(header.constData());
+    const qint64 available = device->bytesAvailable() - sizeof(quint32);
+
+    if (byteCount % 2 != 0 || qint64(byteCount) > available) {
+        return false;
+    }
+
+    stream >> result;
+    return stream.status() == QDataStream::Ok;
+}
+
+static bool readBinCatalog(const QString &path, QList<Game> &loaded,
+                           QString &error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (file.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Размер файла превышает 2 097 152 байта.");
+        return false;
+    }
+
+    const QByteArray bytes = file.read(maxCatalogFileSize + 1);
+    if (file.error() != QFileDevice::NoError) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (bytes.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Размер файла превышает 2 097 152 байта.");
+        return false;
+    }
+
+    QDataStream stream(bytes);
+    configureBinStream(stream);
+
+    quint32 signature = 0;
+    quint16 version = 0;
+    quint32 count = 0;
+    stream >> signature >> version >> count;
+
+    if (stream.status() != QDataStream::Ok) {
+        error = QStringLiteral("Заголовок BIN усечён.");
+        return false;
+    }
+
+    if (signature != binSignature || version != binVersion) {
+        error = QStringLiteral("Неверная сигнатура или версия BIN.");
+        return false;
+    }
+
+    if (count > 10'000) {
+        error = QStringLiteral("В файле указано больше 10 000 записей.");
+        return false;
+    }
+
+    QList<Game> temporary;
+    temporary.reserve(count);
+    QSet<int> usedIds;
+
+    for (quint32 i = 0; i < count; ++i) {
+        const QString prefix = QStringLiteral("Запись %1: ").arg(i + 1);
+        qint32 id = 0;
+        qint32 rating = 0;
+        quint8 finished = 0;
+        Game game;
+
+        stream >> id;
+        if (stream.status() != QDataStream::Ok
+            || !readBinString(stream, game.title)
+            || !readBinString(stream, game.genre)) {
+            error = prefix + QStringLiteral("повреждены ID или строковые поля.");
+            return false;
+        }
+
+        stream >> rating >> finished;
+        if (stream.status() != QDataStream::Ok) {
+            error = prefix + QStringLiteral("отсутствует оценка или статус.");
+            return false;
+        }
+
+        if (finished > 1) {
+            error = prefix + QStringLiteral("статус должен быть равен 0 или 1.");
+            return false;
+        }
+
+        game.id = id;
+        game.title = game.title.trimmed();
+        game.genre = game.genre.trimmed();
+        game.rating = rating;
+        game.finished = finished == 1;
+
+        const QString validationError = validateGame(game);
+        if (!validationError.isEmpty()) {
+            error = prefix + validationError;
+            return false;
+        }
+
+        if (usedIds.contains(game.id)) {
+            error = prefix + QStringLiteral("повторяется ID %1.").arg(game.id);
+            return false;
+        }
+
+        usedIds.insert(game.id);
+        temporary.append(game);
+    }
+
+    if (!stream.atEnd()) {
+        error = QStringLiteral("После последней записи в BIN есть лишние байты.");
+        return false;
+    }
+
+    loaded.swap(temporary);
+    return true;
+}
+
+static bool writeBinCatalog(const QString &path, const QList<Game> &games,
+                            QString &error)
+{
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    configureBinStream(stream);
+
+    stream << binSignature << binVersion << quint32(games.size());
+
+    for (const Game &game : games) {
+        stream << qint32(game.id) << game.title << game.genre
+               << qint32(game.rating) << game.finished;
+    }
+
+    if (stream.status() != QDataStream::Ok) {
+        error = QStringLiteral("Не удалось сформировать BIN.");
+        return false;
+    }
+
+    if (bytes.size() > maxCatalogFileSize) {
+        error = QStringLiteral("Каталог превышает допустимый размер BIN-файла.");
+        return false;
+    }
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = file.errorString();
+        return false;
+    }
+
+    if (file.write(bytes) != bytes.size()) {
+        error = file.errorString();
+        file.cancelWriting();
+        return false;
+    }
+
+    if (!file.commit()) {
+        error = file.errorString();
+        return false;
+    }
+
+    return true;
+}
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
@@ -250,6 +432,10 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::loadJson);
     connect(ui->saveJsonButton, &QPushButton::clicked,
             this, &MainWindow::saveJson);
+    connect(ui->loadBinButton, &QPushButton::clicked,
+            this, &MainWindow::loadBin);
+    connect(ui->saveBinButton, &QPushButton::clicked,
+            this, &MainWindow::saveBin);
 
     updateGameSelection();
     refreshStatistics();
@@ -514,6 +700,11 @@ void MainWindow::loadJson()
         return;
     }
 
+    applyLoadedCatalog(loaded);
+}
+
+void MainWindow::applyLoadedCatalog(QList<Game> &loaded)
+{
     if (!maybeSave()) {
         return;
     }
@@ -570,4 +761,46 @@ void MainWindow::closeEvent(QCloseEvent *event)
     } else {
         event->ignore();
     }
+}
+
+void MainWindow::loadBin()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Открыть каталог из BIN"),
+        QString(), QStringLiteral("BIN (*.bin)"));
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QList<Game> loaded;
+    QString error;
+    if (!readBinCatalog(path, loaded, error)) {
+        QMessageBox::warning(this, QStringLiteral("Открытие BIN"), error);
+        return;
+    }
+
+    applyLoadedCatalog(loaded);
+}
+
+void MainWindow::saveBin()
+{
+    QFileDialog dialog(this, QStringLiteral("Сохранить каталог в BIN"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter(QStringLiteral("BIN (*.bin)"));
+    dialog.setDefaultSuffix(QStringLiteral("bin"));
+    dialog.selectFile(QStringLiteral("catalog.bin"));
+
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
+        return;
+    }
+
+    const QString path = dialog.selectedFiles().first();
+    QString error;
+    if (!writeBinCatalog(path, games, error)) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение BIN"), error);
+        return;
+    }
+
+    catalogModified = false;
 }
