@@ -11,6 +11,7 @@ qt_add_executable(GameCatalog
     mainwindow.cpp
     mainwindow.h
     mainwindow.ui
+    game.h
 )
 
 target_link_libraries(GameCatalog
